@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An interactive, year-round weather calendar for Urbana, Illinois. Its centerpiece is a code-drawn risograph "window" that shows a typical day at any date and hour. Everything is driven by climate records (1991–2020 normals plus station history). It is not a forecast, and nothing is fetched at runtime.
 
-Current status is in the newest entry of `.claude/context/LOG.md`. In short: the renderer reproduces three approved frames, the app page is not built, and nothing reads `data/urbana_climate.json` yet. `HANDOFF.md` is an older bridge document and is partly out of date.
+Current status is in the newest entry of `.claude/context/LOG.md`. In short: the renderer reproduces three approved frames, `renderer/climate-params.js` turns a date and hour into renderer params from `data/urbana_climate.json`, and the app page is not built. `HANDOFF.md` is an older bridge document and is partly out of date.
 
 ## Commands
 
@@ -16,9 +16,13 @@ Python needs `numpy` and `pillow` for the pipeline and tools, plus Playwright fo
 # Rebuild data/urbana_climate.json from data/raw/ (git diff should show only meta.built)
 python3 pipeline/build_data.py
 
-# Wet-day and hourly stats, read straight from data/raw/ (not yet in the JSON)
+# Wet-day and hourly stats for one date, read straight from data/raw/ (the JSON has the same numbers for every date)
 python3 pipeline/wet_day_stats.py monthly
 python3 pipeline/wet_day_stats.py date 06-10 --hour 17
+
+# Compare data-driven params with tools/frames.json (sun/moon within 0.5 deg; known rule differences listed)
+# --json also writes tools/out/params.json for tools/render.py
+node tools/check_params.js
 
 # Render every frame in tools/frames.json and diff against reference/frames/
 python3 tools/check_frames.py
@@ -42,7 +46,9 @@ python3 tools/bench.py
 
 ## Architecture
 
-**Data.** `data/raw/` holds the inputs: NOAA 1991–2020 normals and the ACIS daily record (1888–present) for Champaign 3S (USC00118740), KCMI airport hourly observations for wind, dew point, and gusts (2006–2025), and NASA POWER daily cloud cover (2001–2025). `pipeline/build_data.py` writes `data/urbana_climate.json`: `d` holds 366-value arrays, `months` holds 12 rows, and `events` holds freeze and snow dates and extremes. Arrays use a leap-year index (0 = Jan 1, 59 = Feb 29). Derived climatologies pool ±7 days.
+**Data.** `data/raw/` holds the inputs: NOAA 1991–2020 normals and the ACIS daily record (1888–present) for Champaign 3S (USC00118740), KCMI airport hourly observations for wind, dew point, and gusts (2006–2025), and NASA POWER daily cloud cover (2001–2025). `pipeline/build_data.py` writes `data/urbana_climate.json`: `d` holds 366-value arrays, `months` holds 12 rows, and `events` holds freeze and snow dates and extremes. Arrays use a leap-year index (0 = Jan 1, 59 = Feb 29). Derived climatologies pool ±7 days. Wet/dry fields (`pWet`, `hiWet`/`hiDry`, `loWet`/`loDry`, `cloudWet`/`cloudDry`, `pcpWet` = median wet-day precip) use the `wet_day_stats.py` method; `tHr`, `tHrWet`, `tHrDry` are 366×24 mean temperatures at the top of each local hour (KCMI 2006–2025); `ytd` is the normal year-to-date precip.
+
+**Params.** `renderer/climate-params.js` exposes `ClimateParams.paramsFor(data, {index | month+day, hour, wet, year})`. Rules: the default view is a dry day (dry-day averages); the wet view uses wet-day averages; sun and moon are computed in JS for the given year (the page passes the current year), at `meta.cityLL`, with no refraction and a topocentric moon, matching PyEphem to about 0.01° (sun) and 0.1° (moon). Season is `summer` between the median last and first freezes, else `winter`, until spring and fall scenes exist. Hourly temperature is interpolated between hours. Wind, snow on the ground and flurry odds are all-day values in both views.
 
 **Renderer.** `renderer/riso-window.js` exposes one function, `RisoWindow.renderWindow(canvas, params)`. `params` is a plain object (examples in `tools/frames.json`): `season` (`winter` or `summer`; no other scenes exist), `wet`, sun and moon azimuth and altitude (computed outside and passed in), `cloud` cover fraction, `snowGround` and `snowFall`, wind, temperature now/low/high, year-to-date and annual rain, and `seed`. Inside `renderWindow`:
 
@@ -63,10 +69,11 @@ python3 tools/bench.py
 ## Pitfalls
 
 - **Random draws are order-sensitive.** Most scene marks come from one RNG seeded by `params.seed`. Adding or removing a draw early in the scene shifts every later mark and breaks the reference frames.
-- **Two rain numbers.** The JSON `rain` field is the displayed daily chance (39% on Jun 10). `pipeline/wet_day_stats.py` pools ±7 days and gets 37% for the same date. Never mix them in one label.
+- **Two rain numbers.** The JSON `rain` field is the displayed daily chance (39% on Jun 10). `pipeline/wet_day_stats.py` and the JSON `pWet` field pool ±7 days and get 37% for the same date. Never mix them in one label.
 - **Fonts.** Google Fonts don't load in this sandbox, so thermometer digits fall back to sans-serif. That is why the baseline diff is small but not zero.
 - **Timing.** `printMs` covers the print only. Canvas 2D draws lazily, so `renderWindow` flushes the plates before starting the timer; keep that flush. Headless Chromium's `gl.finish()` doesn't wait for the GPU, so the WebGL path syncs with a 1-pixel `readPixels`.
 - **Premultiplied upload.** `printGL` turns on `UNPACK_PREMULTIPLY_ALPHA_WEBGL` only while it uploads the plates. Plates are opaque, so values don't change, and the upload took about 2.5x less time in this sandbox. WebGL 2 refuses the flag for array-data 3D uploads (the mottle grids), so leave it off everywhere else.
 - **Sandbox speed numbers don't decide the speed target.** WebGL runs on SwiftShader (software) here, so `--webgl` shows about 1.1x. The 10× target is judged on real hardware. In this sandbox, scene drawing (about 0.9 s for January, 0.3 s for June) costs more than the print (about 0.2 s).
 - **Speed work must not move a pixel.** The 1.0 threshold in `check_frames.py` is too loose for that. Compare plates and output byte for byte against renders from `main`, for both the CPU and WebGL prints.
 - **`HANDOFF.md` is partly stale.** It says the WebGL print is still to do and that the CPU print takes 1–4.5 s. Both are out of date. Trust `LOG.md` where they disagree.
+- **JSON size.** The hourly temperature arrays roughly doubled `data/urbana_climate.json` (about 130 KB to 280 KB). Keep that in mind when the page inlines it.

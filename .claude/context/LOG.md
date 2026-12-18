@@ -78,3 +78,16 @@ Entry format:
 - open: the moon depends on the year, so a typical day needs a rule for which year's moon to show. New this entry; the report lists it with Satej's other open questions (go on data-to-window, all-day vs dry-day values, where it ships, a wait before play-the-year).
 - open: `tools/huebal.py` uses Pillow's `getdata`, which Pillow 14 removes.
 - next: unchanged; waiting for Satej's go on the data-to-window step.
+
+## 2026-12-18 | session 4 | web
+- did: data-to-window step, on Satej's go. `pipeline/build_data.py` now adds wet/dry fields per date (`pWet`, `hiWet`/`hiDry`, `loWet`/`loDry`, `cloudWet`/`cloudDry`, `pcpWet`), hourly temperatures (`tHr`, `tHrWet`, `tHrDry`, 366×24) and normal year-to-date precip (`ytd`). All earlier fields are unchanged. JSON went from about 130 KB to 283 KB.
+- did: `renderer/climate-params.js`, `ClimateParams.paramsFor(data, {date, hour, wet, year})`, with sun and moon computed in JS. Against PyEphem on 400 random 2026 times: sun within 0.01°, moon within 0.09°, phase within 0.002. 105,408 date/hour/wet/year combinations give no null or NaN. Chicago DST matches zoneinfo on the switch days.
+- did: `tools/check_params.js` compares the data-driven params with `tools/frames.json`. Both June frames match on every field. January differs only in tempNow (23.6 to 21.3), lo (17.5 to 16.3), hi (33.0 to 32.1) and cloud (0.69 to 0.64), all from the dry-day rule; tempNow also reads 7:40 between the hourly readings instead of the 8:00 one. Rendered that January frame for comparison: hue balance 48/50. `check_frames.py` still passes (0.007/255); no renderer or reference file changed.
+- decided: default view uses dry-day averages and the moon uses the current year, because Satej chose both today.
+- decided: frames are drawn for Urbana city coordinates, geometric altitude, topocentric moon, because that reproduces the frames' PyEphem numbers (station coordinates or refraction did not).
+- decided: season is summer between the median last freeze (Apr 13) and first freeze (Oct 17), else winter, as a stopgap because only two scenes exist.
+- decided: wind, snow on the ground and flurry odds stay all-day values in both views, because the wet/dry split was only defined for temperature, cloud and rain.
+- decided: Feb 29 in a common year shows Feb 28's sky.
+- open: the dry January view still shows flurries (the date's 17% odds of measurable snow), which a strictly dry day would not have.
+- open: night hours and spring/fall scenes still don't exist in the renderer, so paramsFor returns params the renderer can only draw as day, winter or summer.
+- next: Satej reviews and merges the PR; then build the page shell that calls paramsFor.

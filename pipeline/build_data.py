@@ -311,6 +311,77 @@ events = dict(
     wettest=argext(rain, np.argmax),
 )
 
+# ------------------------------------------- wet/dry split and hourly temps
+# Same method as pipeline/wet_day_stats.py (wet = precip >= 0.01 in at CHAMPAIGN 3S),
+# pooled over the leap-year index +/- 7 days instead of calendar dates, which gives the
+# same pool everywhere except next to Feb 29.
+wet_of = {r[0]: (r[4] >= 0.01) for r in days if r[4] is not None}
+bwd = collections.defaultdict(lambda: dict(hi={True: [], False: []}, lo={True: [], False: []}, p=[]))
+for D, i, mx, mn, p, *_ in per:
+    if p is None or mx is None:
+        continue
+    b, w = bwd[i], p >= 0.01
+    b["hi"][w].append(mx)
+    if mn is not None:
+        b["lo"][w].append(mn)
+    if w:
+        b["p"].append(p)
+bcw = collections.defaultdict(lambda: {True: [], False: []})
+for k, v in pw.items():
+    D = dt.date(int(k[:4]), int(k[4:6]), int(k[6:]))
+    if v is None or v < 0 or D not in wet_of:
+        continue
+    bcw[idx_of(D.month, D.day)][wet_of[D]].append(v)
+pWet, hiWet, hiDry, loWet, loDry, pcpWet, cloudWet, cloudDry = ([] for _ in range(8))
+for i in range(N):
+    H, L, P, CW = {True: [], False: []}, {True: [], False: []}, [], {True: [], False: []}
+    for j in window(i):
+        for w in (True, False):
+            H[w] += bwd[j]["hi"][w]; L[w] += bwd[j]["lo"][w]; CW[w] += bcw[j][w]
+        P += bwd[j]["p"]
+    pWet.append(100 * len(H[True]) / (len(H[True]) + len(H[False])))
+    hiWet.append(np.mean(H[True])); hiDry.append(np.mean(H[False]))
+    loWet.append(np.mean(L[True])); loDry.append(np.mean(L[False]))
+    pcpWet.append(float(np.median(P)))
+    cloudWet.append(np.mean(CW[True])); cloudDry.append(np.mean(CW[False]))
+
+# Hourly temperature at KCMI, 2006-2025. Hour h = the FM-15 report at (h-1):53 local time,
+# i.e. the reading at the top of hour h, keyed to the local date of that top of hour.
+hr_t = {}  # (date, hour) -> temp F
+for f in sorted(glob.glob(str(RAW / "isd" / "*.csv"))):
+    rows = list(csv.reader(open(f)))
+    if len(rows) < 2:
+        continue
+    h = rows[0]
+    ix = {k: h.index(k) for k in ("DATE", "REPORT_TYPE", "TMP")}
+    for r in rows[1:]:
+        if r[ix["REPORT_TYPE"]].strip() != "FM-15":
+            continue
+        t = dt.datetime.fromisoformat(r[ix["DATE"]]).replace(tzinfo=UTC).astimezone(CHI)
+        if t.minute < 45:
+            continue
+        v, q = (r[ix["TMP"]].split(",") + [""])[:2]
+        if v in ("+9999", "") or q not in set("0145") | set("9ACIMPRU"):
+            continue
+        top = (t + dt.timedelta(minutes=60 - t.minute)).replace(second=0)
+        hr_t[(top.date(), top.hour)] = int(v) / 10 * 9 / 5 + 32
+bh = collections.defaultdict(lambda: {None: [], True: [], False: []})
+for (D, hh), v in hr_t.items():
+    b = bh[(idx_of(D.month, D.day), hh)]
+    b[None].append(v)
+    if D in wet_of:
+        b[wet_of[D]].append(v)
+tHr, tHrWet, tHrDry = ([[None] * 24 for _ in range(N)] for _ in range(3))
+for i in range(N):
+    for hh in range(24):
+        A = {None: [], True: [], False: []}
+        for j in window(i):
+            for k in A:
+                A[k] += bh[(j, hh)][k]
+        tHr[i][hh], tHrWet[i][hh], tHrDry[i][hh] = (r1(np.mean(A[k])) for k in (None, True, False))
+
+ytd = ncol("YTD-PRCP-NORMAL")
+
 out = dict(
     meta=dict(
         station="Champaign 3S (NOAA USC00118740)", stationLL=[40.0839, -88.2403],
@@ -333,6 +404,12 @@ out = dict(
         wind=[r1(x) for x in wind], calm=[r0(x) for x in calm], gust30=[r0(x) for x in gust30],
         dir=[[r0(v) for v in row] for row in dirs],
         dew=[r1(x) for x in dew], muggy=[r0(x) for x in muggy], cloud=[r0(x) for x in cloud],
+        ytd=[round(x, 2) for x in ytd],
+        pWet=[r0(x) for x in pWet], pcpWet=[round(x, 2) for x in pcpWet],
+        hiWet=[r1(x) for x in hiWet], hiDry=[r1(x) for x in hiDry],
+        loWet=[r1(x) for x in loWet], loDry=[r1(x) for x in loDry],
+        cloudWet=[r0(x) for x in cloudWet], cloudDry=[r0(x) for x in cloudDry],
+        tHr=tHr, tHrWet=tHrWet, tHrDry=tHrDry,
     ),
     months=[{k: (r1(v) if isinstance(v, float) else v) for k, v in m.items()} for m in months],
     events=events,
